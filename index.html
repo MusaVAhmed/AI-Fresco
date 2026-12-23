@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nuremberg, 1561 — Painting-World Tech Demo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=UnifrakturMaguntia&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <canvas id="world-canvas"></canvas>
+
+    <!-- Exact Original 1561 Hans Glaser Nuremberg Broadsheet -->
+    <div id="broadsheet-overlay" class="broadsheet-overlay" role="dialog" aria-label="Hans Glaser 1561 Nuremberg broadsheet">
+      <div class="broadsheet-stage" id="broadsheet-stage">
+        <div class="broadsheet-frame">
+          <img
+            id="broadsheet-img"
+            class="broadsheet-img"
+            src="/broadsheet-1561.jpg"
+            alt="Original 1561 broadsheet woodcut of the celestial phenomenon over Nuremberg by Hans Glaser"
+            draggable="false"
+          />
+        </div>
+      </div>
+
+      <!-- Intro caption & enter trigger -->
+      <div class="intro-caption-bar" id="intro-caption-bar">
+        <p class="intro-caption-text">
+          <em>Nuremberg, April 14, 1561.</em> Between four and five in the morning, townspeople reported a terrifying spectacle around the rising sun—blood-red arcs, iron-colored spheres, tubular cylinders, drifting crosses, and a vast black spear stretching across the dawn.
+        </p>
+        <button id="enter-btn" class="enter-btn" type="button">
+          Enter the Woodcut <span class="key-hint">Click · Enter · Space</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- First-person HUD (shown after transition) -->
+    <div id="hud" class="hud hidden">
+      <div class="hud-top-left">
+        <div class="hud-title">Nuremberg · 1561</div>
+        <div class="hud-objective" id="hud-objective">Follow the broadsheet: 0 / 5 stations</div>
+        <div class="hud-alcoves" id="hud-alcoves">
+          <span class="alcove-pip" data-idx="0" title="I. Two Blood-Red Arcs">I</span>
+          <span class="alcove-pip" data-idx="1" title="II. Crosses, Streaks & Great Tubes">II</span>
+          <span class="alcove-pip" data-idx="2" title="III. The Battle in the Sun">III</span>
+          <span class="alcove-pip" data-idx="3" title="IV. Falling as Though Burning">IV</span>
+          <span class="alcove-pip" data-idx="4" title="V. The Great Black Spear">V</span>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="hud-hint" id="hud-controls-hint">
+          WASD Move · Drag / Click to Look · Shift Run · M Mute
+        </div>
+      </div>
+
+      <div class="crosshair" id="crosshair"></div>
+
+      <div class="interact-prompt hidden" id="interact-prompt"></div>
+
+      <!-- Mobile Touch Controls (auto-shown on touch devices) -->
+      <div class="touch-controls" id="touch-controls" aria-hidden="true">
+        <div class="touch-stick-base" id="touch-stick-base">
+          <div class="touch-stick-knob" id="touch-stick-knob"></div>
+        </div>
+        <button class="touch-action-btn hidden" id="touch-inspect-btn" type="button">Inspect</button>
+      </div>
+
+      <div class="observation-toast hidden" id="observation-toast">
+        <div class="toast-label" id="toast-label"></div>
+        <div class="toast-text" id="toast-text"></div>
+      </div>
+
+      <div class="rift-modal hidden" id="rift-modal" role="dialog" aria-label="Level 2 Parchment Rift">
+        <div class="rift-modal-inner">
+          <div class="rift-modal-kicker">Folio II · Threshold Discovered</div>
+          <h2>The Parchment Rift Opens</h2>
+          <p>
+            Where the iron sphere struck the meadow below Nuremberg’s ramparts, the ink of the broadsheet tears away—revealing a glowing seam into another painted world beyond the 1561 dawn.
+          </p>
+          <p class="rift-note">
+            <em>End of Level 1 Tech Demo.</em> Multi-painting traversal is reserved for the next milestone.
+          </p>
+          <div class="rift-actions">
+            <button id="continue-explore-btn" class="enter-btn" type="button">Continue Exploring</button>
+            <button id="replay-btn" class="enter-btn secondary" type="button">Return to Broadsheet</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subtle paper crossfade flash during transition -->
+    <div id="transition-wash" class="transition-wash"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
