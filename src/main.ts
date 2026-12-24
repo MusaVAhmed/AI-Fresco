@@ -1,13 +1,12 @@
-// Main bootstrap: WebGL renderer, parchment paper-grain finish pass,
-// archival broadsheet transition, first-person exploration, alcove progression,
-// falling-orb trigger, and Level 2 rift placeholder.
+// The game: the opening broadsheet, the walk, the stations, and what happens at the end of it.
 import './style.css'
 import * as THREE from 'three'
 import { buildAudio } from './audio.ts'
-import { bakeShade, clamp, shared } from './paint.ts'
-import { BACKDROP, EYE_HEIGHT, buildWorld, walkwayHeight } from './world.ts'
+import { Press } from './press.ts'
+import { SheetLoader } from './sheet.ts'
+import { clamp } from './util.ts'
+import { EYE_HEIGHT, SHADOW_BOX, buildWorld, walkwayHeight } from './world.ts'
 
-const REFERENCE_SHORT_SIDE = 270
 const WALK_SPEED = 5.4
 const RUN_SPEED = 9.2
 const LOOK_SPEED = 0.0024
@@ -19,9 +18,11 @@ const MAX_FRAME_DT = 0.05
 // DOM refs
 const worldCanvas = document.getElementById('world-canvas') as HTMLCanvasElement
 const broadsheetOverlay = document.getElementById('broadsheet-overlay') as HTMLDivElement
+const broadsheetFrame = document.getElementById('broadsheet-frame') as HTMLDivElement
 const enterBtn = document.getElementById('enter-btn') as HTMLButtonElement
 const transitionWash = document.getElementById('transition-wash') as HTMLDivElement
 const hud = document.getElementById('hud') as HTMLDivElement
+const letterpress = document.getElementById('letterpress') as HTMLDivElement
 const hudObjective = document.getElementById('hud-objective') as HTMLDivElement
 const alcovePips = Array.from(document.querySelectorAll('.alcove-pip')) as HTMLSpanElement[]
 const interactPrompt = document.getElementById('interact-prompt') as HTMLDivElement
@@ -38,186 +39,73 @@ const touchInspectBtn = document.getElementById('touch-inspect-btn') as HTMLButt
 
 const audio = buildAudio()
 
-// Renderer
+const handheld = window.matchMedia('(pointer: coarse)').matches
+/** People who ask their system for less motion get no zoom, no head bob and no shaking ground. */
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)')
+
+// Colours are pigment on paper from start to finish, so nothing is converted on the way to the screen.
 const renderer = new THREE.WebGLRenderer({ canvas: worldCanvas, antialias: false, powerPreference: 'high-performance' })
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace
-renderer.setClearColor(new THREE.Color().setRGB(...BACKDROP, THREE.LinearSRGBColorSpace))
 renderer.autoClear = false
 
-// Camera
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 650)
+const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.2, 650)
+camera.rotation.order = 'YXZ'
 
-// Build 3D world
-const world = buildWorld()
-bakeShade({
-  renderer,
-  scene: world.scene,
-  center: new THREE.Vector3(0, 6, 0),
-  half: 130,
-})
+let ready = false
+const manager = new THREE.LoadingManager(() => (ready = true))
+const loader = new SheetLoader(manager)
+const paper = loader.load('paper')
 
-// ---------- Parchment Woodcut Finish Pass ----------
+const press = new Press({ renderer, paper })
+const world = buildWorld({ loader, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()), detail: handheld ? 0.6 : 1 })
+press.cutShadows(world.scene, SHADOW_BOX, handheld ? 2048 : 4096)
 
-const FINISH_FRAGMENT = /* glsl */ `
-uniform sampler2D tColor;
-uniform vec2 uTexel;
-uniform float uPaper;
-uniform float uFadeIn;
-uniform float uFlash;
-varying vec2 vUv;
-
-const vec3 LUMA = vec3(0.3, 0.59, 0.11);
-
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float smoothNoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-    f.y
-  );
-}
-
-// 16th-century laid paper: fine horizontal wire lines + spaced vertical chain lines + fiber tooth
-float laidPaper(vec2 px) {
-  float wire = sin(px.y * 1.15) * 0.5;
-  float chain = pow(max(0.0, cos(px.x * 0.11)), 22.0) * 0.9;
-  float tooth = (smoothNoise(px * 0.12) - 0.5) * 1.2 + (smoothNoise(px * 0.45) - 0.5) * 0.6;
-  return (wire * 0.28 + chain * 0.35 + tooth * 0.45);
-}
-
-vec3 antialiased(vec2 uv) {
-  vec3 m = texture2D(tColor, uv).rgb;
-  float nw = dot(texture2D(tColor, uv + vec2(-1.0, -1.0) * uTexel).rgb, LUMA);
-  float ne = dot(texture2D(tColor, uv + vec2(1.0, -1.0) * uTexel).rgb, LUMA);
-  float sw = dot(texture2D(tColor, uv + vec2(-1.0, 1.0) * uTexel).rgb, LUMA);
-  float se = dot(texture2D(tColor, uv + vec2(1.0, 1.0) * uTexel).rgb, LUMA);
-  float mid = dot(m, LUMA);
-  float low = min(mid, min(min(nw, ne), min(sw, se)));
-  float high = max(mid, max(max(nw, ne), max(sw, se)));
-  vec2 dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
-  float reduce = max((nw + ne + sw + se) * 0.03125, 0.0078125);
-  dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -2.0, 2.0) * uTexel;
-  vec3 near = 0.5 * (texture2D(tColor, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture2D(tColor, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
-  vec3 wide = near * 0.5 + 0.25 * (texture2D(tColor, uv - dir * 0.5).rgb + texture2D(tColor, uv + dir * 0.5).rgb);
-  float l = dot(wide, LUMA);
-  return mix(m, l < low || l > high ? near : wide, 0.85);
-}
-
-vec3 sharpened(vec2 uv, vec3 m) {
-  vec3 n = texture2D(tColor, uv + vec2(0.0, -1.0) * uTexel).rgb;
-  vec3 s = texture2D(tColor, uv + vec2(0.0, 1.0) * uTexel).rgb;
-  vec3 e = texture2D(tColor, uv + vec2(1.0, 0.0) * uTexel).rgb;
-  vec3 w = texture2D(tColor, uv + vec2(-1.0, 0.0) * uTexel).rgb;
-  vec3 low = min(m, min(min(n, s), min(e, w)));
-  vec3 high = max(m, max(max(n, s), max(e, w)));
-  float range = dot(high - low, LUMA);
-  vec3 firm = m + (m - 0.25 * (n + s + e + w)) * 1.1 * smoothstep(0.025, 0.09, range);
-  return clamp(firm, low, high);
-}
-
-void main() {
-  // Subtle hand-carved woodblock UV wobble (so digital lines feel printed on rag paper)
-  vec2 px = gl_FragCoord.xy;
-  vec2 wobble = vec2(
-    sin(px.y * 0.085) * 0.55 + cos(px.x * 0.04) * 0.25,
-    cos(px.x * 0.075) * 0.55 + sin(px.y * 0.045) * 0.25
-  ) * uTexel * 0.65;
-  vec2 wuv = clamp(vUv + wobble, 0.0, 1.0);
-
-  vec3 raw = antialiased(wuv);
-  vec3 c = sharpened(wuv, raw);
-  float l = dot(c, LUMA);
-
-  // Sobel edge detection -> hand-inked iron-gall lines along silhouettes
-  float tl = dot(texture2D(tColor, wuv + vec2(-1.0, -1.0) * uTexel).rgb, LUMA);
-  float tc = dot(texture2D(tColor, wuv + vec2( 0.0, -1.0) * uTexel).rgb, LUMA);
-  float tr = dot(texture2D(tColor, wuv + vec2( 1.0, -1.0) * uTexel).rgb, LUMA);
-  float ml = dot(texture2D(tColor, wuv + vec2(-1.0,  0.0) * uTexel).rgb, LUMA);
-  float mr = dot(texture2D(tColor, wuv + vec2( 1.0,  0.0) * uTexel).rgb, LUMA);
-  float bl = dot(texture2D(tColor, wuv + vec2(-1.0,  1.0) * uTexel).rgb, LUMA);
-  float bc = dot(texture2D(tColor, wuv + vec2( 0.0,  1.0) * uTexel).rgb, LUMA);
-  float br = dot(texture2D(tColor, wuv + vec2( 1.0,  1.0) * uTexel).rgb, LUMA);
-  float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
-  float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-  float edge = smoothstep(0.26, 0.52, length(vec2(gx, gy)));
-
-  // Authentic Renaissance burin cross-hatching in mid-tones & shadows
-  float h1 = abs(sin((px.x + px.y * 0.85) * 0.42));
-  float h2 = abs(sin((px.x - px.y * 0.85) * 0.42));
-  float hatchA = (1.0 - smoothstep(0.08, 0.24, h1)) * smoothstep(0.50, 0.24, l);
-  float hatchB = (1.0 - smoothstep(0.08, 0.24, h2)) * smoothstep(0.28, 0.12, l);
-  float hatchMask = clamp(hatchA * 0.20 + hatchB * 0.24, 0.0, 0.38);
-
-  // Hand-tinted 1561 parchment grade
-  c = mix(vec3(l), c, 0.88);
-  c *= mix(vec3(0.95, 0.89, 0.78), vec3(1.03, 0.99, 0.90), smoothstep(0.15, 0.8, l));
-  c = mix(c, vec3(0.14, 0.10, 0.07), max(hatchMask, edge * 0.62));
-
-  // Aged laid parchment paper tooth across the whole view
-  float grain = laidPaper(px);
-  c *= 1.0 + grain * 0.048 * uPaper;
-
-  // Soft archival print vignette
-  float vig = smoothstep(0.52, 0.98, distance(vUv, vec2(0.5)) * 1.24);
-  c *= 1.0 - vig * 0.18;
-
-  // Authentic broadsheet ink border frame (reminds player they are literally inside the woodcut!)
-  float borderX = min(vUv.x, 1.0 - vUv.x);
-  float borderY = min(vUv.y, 1.0 - vUv.y);
-  float edgeMin = min(borderX, borderY);
-  float inkBorder = 1.0 - smoothstep(0.008, 0.012, edgeMin);
-  float paperRim = 1.0 - smoothstep(0.003, 0.006, edgeMin);
-  c = mix(c, vec3(0.11, 0.08, 0.05), inkBorder * 0.85);
-  c = mix(c, vec3(0.84, 0.79, 0.69), paperRim * 0.65);
-
-  // Impact flash glow
-  c = mix(c, vec3(0.98, 0.86, 0.62), uFlash);
-
-  // Crossfade from warm parchment tone during broadsheet zoom
-  c = mix(vec3(0.83, 0.80, 0.74), c, uFadeIn);
-  gl_FragColor = vec4(c, 1.0);
-}
-`
-
-const picture = new THREE.WebGLRenderTarget(1, 1, { samples: 4, depthBuffer: true })
-const finishMat = new THREE.ShaderMaterial({
-  uniforms: {
-    tColor: { value: picture.texture },
-    uTexel: { value: new THREE.Vector2(1, 1) },
-    uPaper: { value: 1.0 },
-    uFadeIn: { value: 0.0 },
-    uFlash: { value: 0.0 },
-  },
-  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-  fragmentShader: FINISH_FRAGMENT,
-  depthTest: false,
-  depthWrite: false,
-})
-const finishScene = new THREE.Scene()
-finishScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), finishMat))
-const finishCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+// Fine lines want real pixels, but only as many as the machine can keep up with.
+const MAX_PIXELS = handheld ? 1.6e6 : 3.7e6
+let quality = 1
 
 function resize() {
   const w = window.innerWidth
   const h = window.innerHeight
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const rw = Math.max(1, Math.floor(w * dpr))
-  const rh = Math.max(1, Math.floor(h * dpr))
-  renderer.setSize(w, h, false)
+  const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PIXELS / (w * h))) * quality
   renderer.setPixelRatio(dpr)
-  picture.setSize(rw, rh)
-  finishMat.uniforms.uTexel.value.set(1 / rw, 1 / rh)
+  renderer.setSize(w, h, false)
+  press.setSize(worldCanvas.width, worldCanvas.height)
   camera.aspect = w / h
   camera.fov = w / h < 1.1 ? 68 : 58
   camera.updateProjectionMatrix()
-  const shortSide = Math.min(rw, rh)
-  shared.uRef.value = shortSide / REFERENCE_SHORT_SIDE
-  shared.uPixel.value = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))) / rh
 }
 window.addEventListener('resize', resize)
 resize()
+
+/**
+ * A broadsheet has its words under the picture, never in it. The picture leaves as much paper blank as the text
+ * needs, and the frame moves up and down with it. On a touch screen the thumbs are below, so the text goes on top.
+ */
+const margin = { now: 0, wanted: 0 }
+new ResizeObserver(() => {
+  margin.wanted = letterpress.offsetHeight
+  if (mode !== 'playing') margin.now = margin.wanted
+}).observe(letterpress)
+
+function makeRoom(dt: number) {
+  margin.now += (margin.wanted - margin.now) * (1 - Math.exp(-dt * 8))
+  const px = (margin.now * worldCanvas.height) / window.innerHeight
+  press.finish.uMargin.value.set(handheld ? px : 0, handheld ? 0 : px)
+}
+
+let slow = 0
+// On a big screen woodcut lines fall apart long before a lower frame rate starts to bother anyone.
+const LATE = handheld ? 27 : 36
+const LEAST = handheld ? 0.5 : 0.75
+/** Gives up sharpness, a little at a time, when frames keep coming late. */
+function keepPace(ms: number) {
+  slow = clamp(slow + (ms > LATE ? 1 : -1.5), 0, 50)
+  if (slow < 50 || quality <= LEAST) return
+  slow = 0
+  quality = Math.max(LEAST, quality * 0.84)
+  resize()
+}
 
 // ---------- Game State ----------
 
@@ -230,8 +118,9 @@ const player = {
   y: walkwayHeight(-120.0),
   z: 8.0,
   vy: 0,
-  yaw: -Math.PI * 0.48,
-  pitch: 0.16,
+  // out over the market towards the great church, with the sun coming up behind it
+  yaw: window.innerWidth < window.innerHeight ? -0.86 : -1.03,
+  pitch: 0.24,
   grounded: true,
 }
 
@@ -400,6 +289,22 @@ function updateObjectiveUI() {
 
 // ---------- Broadsheet → 3D Valley Transition ----------
 
+/** Where Glaser's Nuremberg is on his sheet, as fractions of its width and height. */
+const TOWN = [0.16, 0.553]
+/** When the last of the old sheet is gone and the new one starts to print, in seconds. */
+const BLANK = 1.6
+
+/** Moves in on the town in the print, wherever on the screen it happens to be, until there is nothing else to see. */
+function zoomIntoTown() {
+  if (calm.matches) return
+  const sheet = broadsheetFrame.getBoundingClientRect()
+  const [u, v] = TOWN
+  const [w, h] = [window.innerWidth / 2, window.innerHeight / 2]
+  const scale = Math.max(6, (1.05 * w) / (u * sheet.width), (1.05 * h) / ((1 - v) * sheet.height))
+  broadsheetFrame.style.transformOrigin = `${u * 100}% ${v * 100}%`
+  broadsheetFrame.style.transform = `translate(${w - sheet.left - u * sheet.width}px, ${h - sheet.top - v * sheet.height}px) scale(${scale})`
+}
+
 function enterWorld() {
   if (mode !== 'broadsheet') return
   mode = 'transition'
@@ -407,20 +312,20 @@ function enterWorld() {
   audio.playTransition()
   broadsheetOverlay.classList.add('zooming')
   transitionWash.classList.add('active')
+  zoomIntoTown()
   setTimeout(() => {
+    broadsheetOverlay.style.display = 'none'
     transitionWash.classList.remove('active')
-    broadsheetOverlay.classList.add('fade-out')
     hud.classList.remove('hidden')
-  }, 1150)
+  }, BLANK * 1000)
   setTimeout(() => {
     mode = 'playing'
-    broadsheetOverlay.style.display = 'none'
     showToast(
       'April 14, 1561 · Old Nuremberg',
       'Walk east out of Nuremberg’s market street, through the city gate, and across the fields beneath the sky battle.',
       7.5,
     )
-  }, 2100)
+  }, BLANK * 1000 + 900)
 }
 
 enterBtn.addEventListener('click', (e) => {
@@ -499,13 +404,20 @@ window.addEventListener('mousemove', (e) => {
 
 function openRiftModal() {
   riftModalOpen = true
+  hud.classList.add('reading')
+  dragging = false
   if (document.pointerLockElement) document.exitPointerLock()
   riftModal.classList.remove('hidden')
   interactPrompt.classList.add('hidden')
+  touchInspectBtn.classList.add('hidden')
+  observationToast.classList.add('hidden')
+  toastTimer = 0
+  continueExploreBtn.focus({ preventScroll: true })
 }
 
 continueExploreBtn.addEventListener('click', () => {
   riftModalOpen = false
+  hud.classList.remove('reading')
   riftModal.classList.add('hidden')
 })
 
@@ -543,7 +455,7 @@ function stepPlayer(dt: number) {
   }
 
   // Gravity & smooth elevation following the street -> bridge -> country road -> hill
-  const floorY = world.groundAt(player.x, player.z)
+  const floorY = world.groundAt(player.x)
   player.vy -= GRAVITY * dt
   player.y += player.vy * dt
   if (player.y <= floorY) {
@@ -556,9 +468,12 @@ function stepPlayer(dt: number) {
   for (const alcove of world.alcoves) {
     if (alcove.visited) continue
     const d = Math.hypot(player.x - alcove.pos[0], player.z - alcove.pos[1])
-    if (d <= alcove.radius) {
+    // the first one tells of the risen sun, so it waits for it, even if the walker has gone on ahead
+    const here = alcove.id === 0 ? world.isDay() && player.x > alcove.pos[0] - alcove.radius : d <= alcove.radius
+    if (here) {
       alcove.visited = true
       audio.playAlcoveChime(alcove.id)
+      world.tell(alcove.id)
       showToast(`Station ${alcove.roman} · ${alcove.title}`, alcove.caption, 7.6)
       updateObjectiveUI()
 
@@ -566,7 +481,7 @@ function stepPlayer(dt: number) {
       if (alcove.id >= 3 && !world.isImpactStarted()) {
         setTimeout(() => {
           if (!world.isImpactStarted()) {
-            world.triggerOrbImpact()
+            world.triggerOrbImpact(player.x)
             audio.playOrbFall()
             impactSoundScheduled = true
             updateObjectiveUI()
@@ -617,14 +532,11 @@ function stepPlayer(dt: number) {
 let lastNow = performance.now()
 function renderFrame(dt: number) {
   simTime += dt
-  shared.uTime.value = simTime
 
-  if (mode === 'transition') {
-    transitionElapsed += dt
-    finishMat.uniforms.uFadeIn.value = clamp((transitionElapsed - 0.5) / 1.4, 0, 1)
-  } else if (mode === 'playing') {
-    finishMat.uniforms.uFadeIn.value = 1.0
-  }
+  // the new sheet prints itself: black first, then the colours
+  if (mode !== 'broadsheet' && ready) transitionElapsed += dt
+  press.finish.uFadeIn.value = clamp((transitionElapsed - BLANK) / 1.5, 0, 1)
+  makeRoom(dt)
 
   if (toastTimer > 0) {
     toastTimer -= dt
@@ -632,35 +544,35 @@ function renderFrame(dt: number) {
   }
 
   impactFlash = Math.max(0, impactFlash - dt * 1.1)
-  finishMat.uniforms.uFlash.value = impactFlash
+  press.finish.uFlash.value = impactFlash
+  if (transitionElapsed > BLANK + 1) world.dawn()
+  world.hurryDawn(player.x > -114)
 
   stepPlayer(dt)
-  world.update(dt, simTime)
 
-  const bobY = player.grounded && (keys.has('KeyW') || keys.has('KeyS') || keys.has('KeyA') || keys.has('KeyD')) ? Math.sin(bobPhase) * 0.045 : 0
-  const shake = world.getShake()
+  const walking = player.grounded && (keys.has('KeyW') || keys.has('KeyS') || keys.has('KeyA') || keys.has('KeyD'))
+  const bobY = walking && !calm.matches ? Math.sin(bobPhase) * 0.045 : 0
+  const shake = calm.matches ? 0 : world.getShake()
   const sx = shake > 0 ? Math.sin(simTime * 42) * shake * 0.24 : 0
   const sy = shake > 0 ? Math.cos(simTime * 37) * shake * 0.22 : 0
 
   camera.position.set(player.x + sx, player.y + EYE_HEIGHT + bobY + sy, player.z)
-  camera.rotation.order = 'YXZ'
-  camera.rotation.y = player.yaw
-  camera.rotation.x = player.pitch
-
-  renderer.setRenderTarget(picture)
-  renderer.clear()
-  renderer.render(world.scene, camera)
-
-  renderer.setRenderTarget(null)
-  renderer.clear()
-  renderer.render(finishScene, finishCam)
+  camera.rotation.set(player.pitch, player.yaw, 0)
+  world.update(dt, simTime, camera.position)
+  press.finish.uDark.value = world.darkness()
+  press.finish.uSunRay.value.subVectors(world.sunAt(), camera.position).normalize()
+  press.render(world.scene, camera)
 }
 
+let warmUp = 6
 function animate(now: number) {
-  const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, (now - lastNow) * 0.001))
-  lastNow = now
-  renderFrame(dt)
   requestAnimationFrame(animate)
+  const ms = now - lastNow
+  lastNow = now
+  // behind the opening sheet a few frames are enough to get everything compiled and loaded
+  if (mode === 'broadsheet' && ready && warmUp-- <= 0) return
+  renderFrame(Math.min(MAX_FRAME_DT, Math.max(0.001, ms * 0.001)))
+  if (mode === 'playing' && ms < 400) keepPace(ms)
 }
 requestAnimationFrame(animate)
 
@@ -669,19 +581,23 @@ requestAnimationFrame(animate)
   player,
   counts: world.counts,
   alcoves: world.alcoves,
+  ready: () => ready,
+  info: () => ({ ...world.counts, ...renderer.info.render, pixels: [worldCanvas.width, worldCanvas.height], quality }),
   enterWorld,
   triggerImpact: () => {
     world.alcoves.forEach((a) => (a.visited = true))
     updateObjectiveUI()
-    world.triggerOrbImpact()
+    world.tell(3)
+    world.triggerOrbImpact(player.x)
   },
+  tell: world.tell,
   snap: (opts: { x?: number; z?: number; yaw?: number; pitch?: number }) => {
     if (opts.x !== undefined) player.x = opts.x
     if (opts.z !== undefined) player.z = opts.z
     if (opts.yaw !== undefined) player.yaw = opts.yaw
     if (opts.pitch !== undefined) player.pitch = opts.pitch
     mode = 'playing'
-    finishMat.uniforms.uFadeIn.value = 1.0
+    transitionElapsed = 60
     broadsheetOverlay.style.display = 'none'
     hud.classList.remove('hidden')
     renderFrame(0.016)
